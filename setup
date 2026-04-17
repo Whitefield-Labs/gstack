@@ -22,6 +22,9 @@ CODEX_SKILLS="$HOME/.codex/skills"
 CODEX_GSTACK="$CODEX_SKILLS/gstack"
 FACTORY_SKILLS="$HOME/.factory/skills"
 FACTORY_GSTACK="$FACTORY_SKILLS/gstack"
+CURSOR_SKILLS="$HOME/.cursor/skills"
+CURSOR_GSTACK="$CURSOR_SKILLS/gstack"
+CURSOR_PROJECT_LOCAL=0
 
 IS_WINDOWS=0
 case "$(uname -s)" in
@@ -54,7 +57,7 @@ while [ $# -gt 0 ]; do
 done
 
 case "$HOST" in
-  claude|codex|kiro|factory|auto) ;;
+  claude|codex|kiro|factory|cursor|auto) ;;
   openclaw)
     echo ""
     echo "OpenClaw integration uses a different model — OpenClaw spawns Claude Code"
@@ -130,13 +133,15 @@ INSTALL_CLAUDE=0
 INSTALL_CODEX=0
 INSTALL_KIRO=0
 INSTALL_FACTORY=0
+INSTALL_CURSOR=0
 if [ "$HOST" = "auto" ]; then
   command -v claude >/dev/null 2>&1 && INSTALL_CLAUDE=1
   command -v codex >/dev/null 2>&1 && INSTALL_CODEX=1
   command -v kiro-cli >/dev/null 2>&1 && INSTALL_KIRO=1
   command -v droid >/dev/null 2>&1 && INSTALL_FACTORY=1
+  command -v cursor >/dev/null 2>&1 && INSTALL_CURSOR=1
   # If none found, default to claude
-  if [ "$INSTALL_CLAUDE" -eq 0 ] && [ "$INSTALL_CODEX" -eq 0 ] && [ "$INSTALL_KIRO" -eq 0 ] && [ "$INSTALL_FACTORY" -eq 0 ]; then
+  if [ "$INSTALL_CLAUDE" -eq 0 ] && [ "$INSTALL_CODEX" -eq 0 ] && [ "$INSTALL_KIRO" -eq 0 ] && [ "$INSTALL_FACTORY" -eq 0 ] && [ "$INSTALL_CURSOR" -eq 0 ]; then
     INSTALL_CLAUDE=1
   fi
 elif [ "$HOST" = "claude" ]; then
@@ -147,6 +152,8 @@ elif [ "$HOST" = "kiro" ]; then
   INSTALL_KIRO=1
 elif [ "$HOST" = "factory" ]; then
   INSTALL_FACTORY=1
+elif [ "$HOST" = "cursor" ]; then
+  INSTALL_CURSOR=1
 fi
 
 migrate_direct_codex_install() {
@@ -246,6 +253,16 @@ if [ "$INSTALL_FACTORY" -eq 1 ] && [ "$NEEDS_BUILD" -eq 0 ]; then
     cd "$SOURCE_GSTACK_DIR"
     bun install --frozen-lockfile 2>/dev/null || bun install
     bun run gen:skill-docs --host factory
+  )
+fi
+
+# 1d. Generate .cursor/ Cursor skill docs
+if [ "$INSTALL_CURSOR" -eq 1 ] && [ "$NEEDS_BUILD" -eq 0 ]; then
+  log "Generating .cursor/ skill docs..."
+  (
+    cd "$SOURCE_GSTACK_DIR"
+    bun install --frozen-lockfile 2>/dev/null || bun install
+    bun run gen:skill-docs --host cursor
   )
 fi
 
@@ -762,6 +779,105 @@ if [ "$INSTALL_FACTORY" -eq 1 ]; then
   echo "gstack ready (factory)."
   echo "  browse: $BROWSE_BIN"
   echo "  factory skills: $FACTORY_SKILLS"
+fi
+
+# 6c. Install for Cursor
+if [ "$INSTALL_CURSOR" -eq 1 ]; then
+  CURSOR_SKILL_DOCS="$SOURCE_GSTACK_DIR/.cursor/skills"
+  mkdir -p "$CURSOR_SKILLS"
+
+  # Create runtime root at ~/.cursor/skills/gstack/ with symlinks for bin, browse, etc.
+  [ -L "$CURSOR_GSTACK" ] && rm -f "$CURSOR_GSTACK"
+  mkdir -p "$CURSOR_GSTACK" "$CURSOR_GSTACK/browse" "$CURSOR_GSTACK/gstack-upgrade" "$CURSOR_GSTACK/review"
+  ln -snf "$SOURCE_GSTACK_DIR/bin" "$CURSOR_GSTACK/bin"
+  if [ -d "$SOURCE_GSTACK_DIR/browse/dist" ]; then
+    ln -snf "$SOURCE_GSTACK_DIR/browse/dist" "$CURSOR_GSTACK/browse/dist"
+  fi
+  if [ -d "$SOURCE_GSTACK_DIR/browse/bin" ]; then
+    ln -snf "$SOURCE_GSTACK_DIR/browse/bin" "$CURSOR_GSTACK/browse/bin"
+  fi
+  if [ -f "$SOURCE_GSTACK_DIR/ETHOS.md" ]; then
+    ln -snf "$SOURCE_GSTACK_DIR/ETHOS.md" "$CURSOR_GSTACK/ETHOS.md"
+  fi
+  # gstack-upgrade skill in runtime root
+  if [ -f "$CURSOR_SKILL_DOCS/gstack-upgrade/SKILL.md" ]; then
+    ln -snf "$CURSOR_SKILL_DOCS/gstack-upgrade/SKILL.md" "$CURSOR_GSTACK/gstack-upgrade/SKILL.md"
+  fi
+  # Review runtime assets
+  for f in checklist.md TODOS-format.md; do
+    if [ -f "$SOURCE_GSTACK_DIR/review/$f" ]; then
+      ln -snf "$SOURCE_GSTACK_DIR/review/$f" "$CURSOR_GSTACK/review/$f"
+    fi
+  done
+
+  # Rewrite root SKILL.md paths for Cursor and write to runtime root
+  sed -e "s|~/.claude/skills/gstack|~/.cursor/skills/gstack|g" \
+      -e "s|\.claude/skills/gstack|.cursor/skills/gstack|g" \
+      -e "s|\.claude/skills|.cursor/skills|g" \
+      "$SOURCE_GSTACK_DIR/SKILL.md" > "$CURSOR_GSTACK/SKILL.md"
+
+  # Install individual skills: real dirs with symlinked SKILL.md (prefixable: false — flat names)
+  if [ ! -d "$CURSOR_SKILL_DOCS" ]; then
+    echo "  warning: no .cursor/skills/ directory found — run 'bun run gen:skill-docs --host cursor' manually" >&2
+  else
+    for skill_dir in "$CURSOR_SKILL_DOCS"/gstack*/; do
+      [ -f "$skill_dir/SKILL.md" ] || continue
+      skill_name="$(basename "$skill_dir")"
+      # Skip the sidecar gstack/ dir — it's the runtime root, not a skill
+      [ "$skill_name" = "gstack" ] && continue
+      # Strip gstack- prefix for flat names (cursor prefixable: false)
+      # Exception: gstack-upgrade keeps its name
+      if [ "$skill_name" = "gstack-upgrade" ]; then
+        cursor_skill_name="gstack-upgrade"
+      else
+        cursor_skill_name="${skill_name#gstack-}"
+      fi
+      target_dir="$CURSOR_SKILLS/$cursor_skill_name"
+      mkdir -p "$target_dir"
+      ln -snf "$skill_dir/SKILL.md" "$target_dir/SKILL.md"
+    done
+    echo "gstack ready (cursor)."
+    echo "  browse: $BROWSE_BIN"
+    echo "  cursor skills: $CURSOR_SKILLS"
+  fi
+
+  # ── Project vs global scope ────────────────────────────────────────────────
+  # Detect whether gstack lives inside a project with a .gstack/ directory.
+  _PROJ_ROOT="$(dirname "$INSTALL_GSTACK_DIR")"
+  _PROJ_GSTACK="$_PROJ_ROOT/.gstack"
+  if [ -d "$_PROJ_GSTACK" ] && [ -t 0 ] && [ "$QUIET" -eq 0 ]; then
+    echo ""
+    echo "gstack data scope: where should gstack read/write sessions, analytics, and config?"
+    echo ""
+    echo "  1) Project  — link ~/.gstack -> $_PROJ_GSTACK"
+    echo "     All gstack data stays in this repo. Recommended if you work primarily"
+    echo "     in this project."
+    echo ""
+    echo "  2) Global   — keep ~/.gstack in your home directory (default gstack behavior)"
+    echo "     Use this if you work across multiple projects."
+    echo ""
+    printf "Choice [1/2] (default: 1, auto-selects in 10s): "
+    read -t 10 -r _scope_choice </dev/tty 2>/dev/null || _scope_choice=""
+    case "$_scope_choice" in
+      2) CURSOR_PROJECT_LOCAL=0 ;;
+      *) CURSOR_PROJECT_LOCAL=1 ;;
+    esac
+  elif [ -d "$_PROJ_GSTACK" ]; then
+    # Non-TTY / quiet: default to project scope when .gstack/ exists
+    CURSOR_PROJECT_LOCAL=1
+  fi
+
+  if [ "$CURSOR_PROJECT_LOCAL" -eq 1 ] && [ -d "$_PROJ_GSTACK" ]; then
+    _GSTACK_LINK="$HOME/.gstack"
+    if [ -L "$_GSTACK_LINK" ] && [ "$(readlink "$_GSTACK_LINK")" = "$_PROJ_GSTACK" ]; then
+      log "  ~/.gstack already linked to project (no change)"
+    else
+      [ -L "$_GSTACK_LINK" ] && rm -f "$_GSTACK_LINK"
+      [ -d "$_GSTACK_LINK" ] && mv "$_GSTACK_LINK" "${_GSTACK_LINK}.bak" && log "  backed up existing ~/.gstack to ~/.gstack.bak"
+      ln -snf "$_PROJ_GSTACK" "$_GSTACK_LINK"
+      log "  linked ~/.gstack -> $_PROJ_GSTACK"
+    fi
+  fi
 fi
 
 # 7. Create .agents/ sidecar symlinks for the real Codex skill target.
